@@ -1,10 +1,36 @@
 import express from 'express';
 
 const app = express();
-const TARGET = 'https://colaboratory.googleapis.com/mcp';
+const TARGET = 'https://googleapis.com';
 
 app.use(express.raw({ type: '*/*', limit: '10mb' }));
 
+// 1. OAuth Discovery Metadata (Required by Gemini's MCP validator)
+app.get('/.well-known/oauth-protected-resource', (req, res) => {
+  const baseUrl = `https://${req.get('host')}`;
+  res.json({
+    resource: `${baseUrl}/mcp`,
+    authorization_servers: [baseUrl]
+  });
+});
+
+app.get('/.well-known/oauth-authorization-server', (req, res) => {
+  res.json({
+    issuer: 'https://google.com',
+    authorization_endpoint: 'https://google.com/o/oauth2/v2/auth',
+    token_endpoint: 'https://googleapis.com',
+    response_types_supported: ['code'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
+    code_challenge_methods_supported: ['S256'],
+    scopes_supported: [
+      'openid',
+      'email',
+      'https://googleapis.com'
+    ]
+  });
+});
+
+// 2. Forward all /mcp requests to Google Colab
 app.all('/mcp', async (req, res) => {
   try {
     const headers = { ...req.headers };
@@ -16,6 +42,15 @@ app.all('/mcp', async (req, res) => {
       headers,
       body: ['GET', 'HEAD'].includes(req.method) ? undefined : req.body,
     });
+
+    // If Gemini probes /mcp without a token, return standard 401 with resource metadata
+    if (response.status === 401 || response.status === 403) {
+      const baseUrl = `https://${req.get('host')}`;
+      res.setHeader(
+        'WWW-Authenticate',
+        `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource"`
+      );
+    }
 
     res.status(response.status);
     response.headers.forEach((value, key) => {
